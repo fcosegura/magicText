@@ -1,6 +1,6 @@
-# Gemini (google/gemini-3-flash): set secrets or vars CF_ACCOUNT_ID (or CLOUDFLARE_ACCOUNT_ID),
-# AI_GATEWAY_ID, CF_AIG_TOKEN (or AI_GATEWAY_TOKEN). Optional GOOGLE_AI_STUDIO_API_KEY if the
-# gateway does not store a Google AI Studio / Vertex BYOK key.
+# Workers AI: optional AI_GATEWAY_ID for proxied Gemini (default gateway id "default").
+# Legacy HTTP compat path (no AI binding): CF_ACCOUNT_ID or CLOUDFLARE_ACCOUNT_ID, AI_GATEWAY_ID,
+# CF_AIG_TOKEN or AI_GATEWAY_TOKEN; optional GOOGLE_AI_STUDIO_API_KEY without BYOK.
 name = "magictext"
 main = "src/worker.js"
 compatibility_date = "2026-05-13"

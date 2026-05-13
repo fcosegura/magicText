@@ -1,16 +1,18 @@
 /**
  * magicText Worker: API + static assets + security headers.
  *
- * Text transforms use Gemini when AI Gateway env is set (see runTextTransform); otherwise Workers AI
- * (@cf/meta/llama-3.1-8b-instruct). Gateway: compat/chat/completions with model google/gemini-3-flash.
+ * Text transforms: Workers AI `google/gemini-3-flash` (proxied; gateway id default `default`) with
+ * Llama fallback. Optional HTTP AI Gateway compat path if there is no AI binding but gateway vars exist.
+ *
+ * @see https://developers.cloudflare.com/ai/models/google/gemini-3-flash/
  */
 
 const MAX_BODY_BYTES = 48 * 1024;
 const MAX_TEXT_CHARS = 10000;
 /** @type {const} */
 const WORKERS_AI_MODEL = "@cf/meta/llama-3.1-8b-instruct";
-/** Unified model id for AI Gateway compat/chat/completions (Google). */
-const GEMINI_GATEWAY_MODEL = "google/gemini-3-flash";
+/** Proxied Gemini on Workers AI (same id in compat API). */
+const GEMINI_MODEL_ID = "google/gemini-3-flash";
 
 const TONE_IDS = new Set([
   "neutral",
@@ -124,6 +126,23 @@ function extractAiText(out) {
     const o = /** @type {Record<string, unknown>} */ (out);
     if (typeof o.response === "string") return o.response.trim() || null;
     if (typeof o.text === "string") return o.text.trim() || null;
+    if (Array.isArray(o.candidates) && o.candidates[0] && typeof o.candidates[0] === "object") {
+      const cand = /** @type {Record<string, unknown>} */ (o.candidates[0]);
+      const content = cand.content;
+      if (content && typeof content === "object") {
+        const parts = /** @type {Record<string, unknown>} */ (content).parts;
+        if (Array.isArray(parts)) {
+          const chunks = [];
+          for (const p of parts) {
+            if (p && typeof p === "object" && typeof /** @type {Record<string, unknown>} */ (p).text === "string") {
+              chunks.push(/** @type {Record<string, unknown>} */ (p).text);
+            }
+          }
+          const joined = chunks.join("").trim();
+          if (joined) return joined;
+        }
+      }
+    }
     if (Array.isArray(o.choices) && o.choices[0] && typeof o.choices[0] === "object") {
       const c = /** @type {Record<string, unknown>} */ (o.choices[0]);
       if (typeof c.text === "string") return c.text.trim() || null;
@@ -135,6 +154,48 @@ function extractAiText(out) {
     }
   }
   return null;
+}
+
+/**
+ * Gemini 3 Flash via Workers AI binding (proxied through AI Gateway billing).
+ *
+ * @param {{ AI?: import("@cloudflare/workers-types").Ai } & Record<string, unknown>} env
+ * @param {string} system
+ * @param {string} user
+ * @param {number} maxOutputTokens
+ * @param {number} temperature
+ */
+async function runGeminiViaWorkersAi(env, system, user, maxOutputTokens, temperature) {
+  const ai = env.AI;
+  if (!ai) {
+    throw new Error("AI binding required");
+  }
+
+  const gatewayId =
+    typeof env.AI_GATEWAY_ID === "string" && env.AI_GATEWAY_ID.trim()
+      ? env.AI_GATEWAY_ID.trim()
+      : "default";
+
+  /** @type {Record<string, unknown>} */
+  const input = {
+    contents: [
+      {
+        role: "user",
+        parts: [{ text: user }],
+      },
+    ],
+    systemInstruction: {
+      parts: [{ text: system }],
+    },
+    generationConfig: {
+      temperature,
+      maxOutputTokens: maxOutputTokens,
+    },
+  };
+
+  return await ai.run(GEMINI_MODEL_ID, input, {
+    gateway: { id: gatewayId },
+  });
 }
 
 /**
@@ -196,7 +257,7 @@ async function chatCompletionsViaAiGateway(env, messages, maxTokens, temperature
     method: "POST",
     headers,
     body: JSON.stringify({
-      model: GEMINI_GATEWAY_MODEL,
+      model: GEMINI_MODEL_ID,
       messages,
       max_tokens: maxTokens,
       temperature,
@@ -289,19 +350,25 @@ async function runTextTransform(raw, toneId, modeId, env) {
 
   try {
     let out;
-    if (isAiGatewayConfigured(env)) {
+    if (env.AI) {
+      try {
+        out = await runGeminiViaWorkersAi(env, system, user, maxTokens, temperature);
+      } catch {
+        out = undefined;
+      }
+      if (!extractAiText(out ?? null)) {
+        out = await env.AI.run(WORKERS_AI_MODEL, {
+          messages,
+          max_tokens: maxTokens,
+          temperature,
+        });
+      }
+    } else if (isAiGatewayConfigured(env)) {
       out = await chatCompletionsViaAiGateway(env, messages, maxTokens, temperature);
     } else {
-      if (!env.AI) {
-        throw new Error(
-          "Sin AI Gateway (CF_ACCOUNT_ID o CLOUDFLARE_ACCOUNT_ID, AI_GATEWAY_ID, CF_AIG_TOKEN o AI_GATEWAY_TOKEN) ni binding AI.",
-        );
-      }
-      out = await env.AI.run(WORKERS_AI_MODEL, {
-        messages,
-        max_tokens: maxTokens,
-        temperature,
-      });
+      throw new Error(
+        "Sin binding AI. Opcional: configura CF_ACCOUNT_ID, AI_GATEWAY_ID y CF_AIG_TOKEN para el modo solo-gateway.",
+      );
     }
     const extracted = extractAiText(out);
     if (extracted) {
