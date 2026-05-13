@@ -144,93 +144,116 @@ export default function App() {
   }, [output]);
 
   return (
-    <div className="stack">
-      <header>
-        <h1>magicText</h1>
+    <div className="app">
+      <header className="app-header">
+        <div className="app-header__title-row">
+          <span className="app-mark" aria-hidden />
+          <h1>magicText</h1>
+        </div>
         <p className="sub">
           Revisa o expande texto con IA; la salida sigue el idioma de tu entrada. Resultado en texto plano.
         </p>
       </header>
 
-      <div>
-        <label htmlFor="mode">Acción</label>
-        <select id="mode" value={mode} onChange={(e) => setMode(e.target.value)}>
-          {MODES.map((id) => (
-            <option key={id} value={id}>
-              {MODE_LABELS[id] ?? id}
-            </option>
-          ))}
-        </select>
-      </div>
+      <section className="panel panel--settings" aria-label="Opciones">
+        <div className="field-row">
+          <div className="field">
+            <label className="field-label" htmlFor="mode">
+              Acción
+            </label>
+            <select id="mode" value={mode} onChange={(e) => setMode(e.target.value)}>
+              {MODES.map((id) => (
+                <option key={id} value={id}>
+                  {MODE_LABELS[id] ?? id}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label className="field-label" htmlFor="tone">
+              Tono / contexto
+            </label>
+            <select id="tone" value={tone} onChange={(e) => setTone(e.target.value)}>
+              {TONES.map((id) => (
+                <option key={id} value={id}>
+                  {TONE_LABELS[id] ?? id}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
 
-      <div>
-        <label htmlFor="tone">Tono / contexto</label>
-        <select id="tone" value={tone} onChange={(e) => setTone(e.target.value)}>
-          {TONES.map((id) => (
-            <option key={id} value={id}>
-              {TONE_LABELS[id] ?? id}
-            </option>
-          ))}
-        </select>
-      </div>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={useOutputAsInput}
+            onChange={(e) => setUseOutputAsInput(e.target.checked)}
+          />
+          <span>Usar el resultado como base para la siguiente revisión</span>
+        </label>
+      </section>
 
-      <label className="checkbox">
-        <input
-          type="checkbox"
-          checked={useOutputAsInput}
-          onChange={(e) => setUseOutputAsInput(e.target.checked)}
-        />
-        Usar el resultado como base para la siguiente revisión
-      </label>
+      <div className="workspace">
+        <section className="panel panel--editor" aria-label="Entrada">
+          <div className="field field--grow">
+            <label className="field-label" htmlFor="input">
+              Tu texto
+            </label>
+            <textarea
+              id="input"
+              className="textarea-grow"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="Pega o escribe el texto aquí…"
+              spellCheck
+              disabled={useOutputAsInput}
+            />
+            {useOutputAsInput ? (
+              <p className="hint hint--inline">Se enviará el resultado de la derecha como entrada.</p>
+            ) : null}
+          </div>
 
-      <div>
-        <label htmlFor="input">Tu texto</label>
-        <textarea
-          id="input"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="Pega o escribe el texto aquí…"
-          spellCheck
-          disabled={useOutputAsInput}
-        />
-        {useOutputAsInput ? (
-          <p className="hint">Se enviará el bloque de resultado (abajo) como entrada.</p>
-        ) : null}
-      </div>
+          <div className="actions">
+            <button type="button" className="btn-primary" disabled={loading} onClick={() => void runBeautify()}>
+              {loading
+                ? mode === "expand"
+                  ? "Expandiendo…"
+                  : "Revisando…"
+                : mode === "expand"
+                  ? "Expandir texto"
+                  : "Embellecer"}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={loading || !output.trim()}
+              onClick={() => void runBeautify()}
+            >
+              Reescribir de nuevo
+            </button>
+          </div>
+        </section>
 
-      <div className="row">
-        <button type="button" className="btn-primary" disabled={loading} onClick={() => void runBeautify()}>
-          {loading
-            ? mode === "expand"
-              ? "Expandiendo…"
-              : "Revisando…"
-            : mode === "expand"
-              ? "Expandir texto"
-              : "Embellecer"}
-        </button>
-        <button
-          type="button"
-          className="btn-secondary"
-          disabled={loading || !output.trim()}
-          onClick={() => void runBeautify()}
-        >
-          Reescribir de nuevo
-        </button>
-      </div>
-
-      <div>
-        <label htmlFor="output">Resultado</label>
-        <textarea id="output" value={output} readOnly placeholder="El texto revisado aparecerá aquí…" />
-      </div>
-
-      <div className="row">
-        <button type="button" className="btn-secondary" disabled={!output.trim()} onClick={() => void copyOutput()}>
-          {copyState === "ok" ? "Copiado" : copyState === "fail" ? "No se pudo copiar" : "Copiar resultado"}
-        </button>
+        <section className="panel panel--result" aria-label="Salida">
+          <div className="output-toolbar">
+            <label className="field-label field-label--inline" htmlFor="output">
+              Resultado
+            </label>
+            <button
+              type="button"
+              className="btn-secondary btn-compact"
+              disabled={!output.trim()}
+              onClick={() => void copyOutput()}
+            >
+              {copyState === "ok" ? "Copiado" : copyState === "fail" ? "No se pudo copiar" : "Copiar"}
+            </button>
+          </div>
+          <textarea id="output" className="textarea-grow" value={output} readOnly placeholder="El texto revisado aparecerá aquí…" />
+        </section>
       </div>
 
       {hint ? (
-        <p className="hint warn" role="status">
+        <p className="hint warn hint--banner" role="status">
           {hint}
         </p>
       ) : null}
