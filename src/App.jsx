@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { beautify, TONES } from "./api.js";
+import { beautify, MODES, TONES } from "./api.js";
 
 const LS = {
   tone: "magictext_tone",
+  mode: "magictext_mode",
   input: "magictext_input",
   output: "magictext_output",
   useOutput: "magictext_use_output_as_input",
@@ -27,10 +28,19 @@ const TONE_LABELS = {
   email: "Correo electrónico",
 };
 
+const MODE_LABELS = {
+  beautify: "Embellecer y revisar",
+  expand: "Expandir texto",
+};
+
 export default function App() {
   const [tone, setTone] = useState(() => {
     const t = loadPref(LS.tone, "neutral");
     return TONES.includes(t) ? t : "neutral";
+  });
+  const [mode, setMode] = useState(() => {
+    const m = loadPref(LS.mode, "beautify");
+    return MODES.includes(m) ? m : "beautify";
   });
   const [input, setInput] = useState(() => loadPref(LS.input, ""));
   const [output, setOutput] = useState(() => loadPref(LS.output, ""));
@@ -46,6 +56,14 @@ export default function App() {
       /* ignore */
     }
   }, [tone]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS.mode, mode);
+    } catch {
+      /* ignore */
+    }
+  }, [mode]);
 
   useEffect(() => {
     try {
@@ -79,13 +97,13 @@ export default function App() {
   const runBeautify = useCallback(async () => {
     const text = sourceText.trim();
     if (!text) {
-      setHint("Escribe algo para revisar.");
+      setHint(mode === "expand" ? "Escribe algo para expandir." : "Escribe algo para revisar.");
       return;
     }
     setLoading(true);
     setHint("");
     try {
-      const res = await beautify(text, tone);
+      const res = await beautify(text, tone, mode);
       setOutput(res.text);
       if (res.reason) {
         setHint(res.usedAi ? "" : res.reason);
@@ -97,7 +115,7 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [sourceText, tone]);
+  }, [sourceText, tone, mode]);
 
   const copyOutput = useCallback(async () => {
     const t = output.trim();
@@ -129,8 +147,21 @@ export default function App() {
     <div className="stack">
       <header>
         <h1>magicText</h1>
-        <p className="sub">Revisa gramática, ortografía y tono con IA. Salida en texto plano.</p>
+        <p className="sub">
+          Revisa o expande texto con IA; la salida sigue el idioma de tu entrada. Resultado en texto plano.
+        </p>
       </header>
+
+      <div>
+        <label htmlFor="mode">Acción</label>
+        <select id="mode" value={mode} onChange={(e) => setMode(e.target.value)}>
+          {MODES.map((id) => (
+            <option key={id} value={id}>
+              {MODE_LABELS[id] ?? id}
+            </option>
+          ))}
+        </select>
+      </div>
 
       <div>
         <label htmlFor="tone">Tono / contexto</label>
@@ -169,7 +200,13 @@ export default function App() {
 
       <div className="row">
         <button type="button" className="btn-primary" disabled={loading} onClick={() => void runBeautify()}>
-          {loading ? "Revisando…" : "Embellecer"}
+          {loading
+            ? mode === "expand"
+              ? "Expandiendo…"
+              : "Revisando…"
+            : mode === "expand"
+              ? "Expandir texto"
+              : "Embellecer"}
         </button>
         <button
           type="button"

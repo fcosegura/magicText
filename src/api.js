@@ -1,17 +1,20 @@
 const TONES = ["neutral", "formal", "informal", "slack", "teams", "email"];
+const MODES = ["beautify", "expand"];
 
 /**
  * @param {string} text
  * @param {string} tone
+ * @param {"beautify" | "expand"} [mode]
  * @returns {Promise<{ text: string; usedAi: boolean; tone: string; reason?: string }>}
  */
-export async function beautify(text, tone) {
+export async function beautify(text, tone, mode = "beautify") {
   const safeTone = TONES.includes(tone) ? tone : "neutral";
+  const safeMode = MODES.includes(mode) ? mode : "beautify";
   const res = await fetch("/api/ai/beautify", {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json; charset=utf-8" },
-    body: JSON.stringify({ text, tone: safeTone }),
+    body: JSON.stringify({ text, tone: safeTone, mode: safeMode }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -26,4 +29,4 @@ export async function beautify(text, tone) {
   };
 }
 
-export { TONES };
+export { TONES, MODES };

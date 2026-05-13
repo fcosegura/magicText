@@ -17,6 +17,8 @@ const TONE_IDS = new Set([
   "email",
 ]);
 
+const MODE_IDS = new Set(["beautify", "expand"]);
+
 const SECURITY_HEADERS = {
   "Content-Security-Policy": [
     "default-src 'self'",
@@ -81,19 +83,30 @@ function heuristicBeautify(text) {
 function toneInstructions(toneId) {
   switch (toneId) {
     case "formal":
-      return "Tono formal y profesional. Voseo o tuteo según el original; no cambies el tratamiento salvo error claro.";
+      return "Formal, professional register. Keep the original's formality level and address forms (e.g., tú/usted, vos, you) unless clearly wrong.";
     case "informal":
-      return "Tono cercano y natural, sin ser irrespetuoso.";
+      return "Warm, natural, conversational tone without being disrespectful.";
     case "slack":
-      return "Estilo mensaje corto en Slack: claro, directo, párrafos breves; sin saludos largos salvo que el original los tenga.";
+      return "Slack-style message: clear, direct, short paragraphs; no long greetings unless the original has them.";
     case "teams":
-      return "Estilo mensaje interno en Microsoft Teams: profesional pero humano, bullets solo si mejoran claridad.";
+      return "Internal Microsoft Teams style: professional but human; use bullets only if they improve clarity.";
     case "email":
-      return "Estilo correo electrónico: claridad, estructura si ayuda (asunto no incluyas salvo que venga en el texto).";
+      return "Email style: clear structure when it helps; do not add a subject line unless it appears in the input.";
     case "neutral":
     default:
-      return "Tono neutro y claro, adecuado para uso general.";
+      return "Neutral, clear tone suitable for general use.";
   }
+}
+
+/**
+ * @returns {string}
+ */
+function languageMirrorRule() {
+  return [
+    "Language: write the entire answer in the same language as the user's text.",
+    "If the input is Spanish, output Spanish only; if English, English only; for any other language, mirror that language.",
+    "Do not translate the content to another language.",
+  ].join(" ");
 }
 
 /**
@@ -124,16 +137,18 @@ function stripFenceAndLabels(s) {
     .replace(/^```[\w]*\n?/m, "")
     .replace(/\n?```$/m, "")
     .replace(/^\s*resultado:\s*/i, "")
+    .replace(/^\s*result:\s*/i, "")
     .trim();
 }
 
 /**
  * @param {string} raw
  * @param {string} toneId
+ * @param {"beautify" | "expand"} modeId
  * @param {import("@cloudflare/workers-types").Ai} ai
  * @returns {Promise<{ text: string; usedAi: boolean; reason?: string }>}
  */
-async function runBeautify(raw, toneId, ai) {
+async function runTextTransform(raw, toneId, modeId, ai) {
   if (!raw.trim()) {
     return { text: "", usedAi: false, reason: "El texto está vacío." };
   }
@@ -141,14 +156,36 @@ async function runBeautify(raw, toneId, ai) {
     return { text: "", usedAi: false, reason: `Máximo ${MAX_TEXT_CHARS} caracteres.` };
   }
 
-  const system = [
-    "Eres un asistente de redacción en español.",
-    "Corrige gramática, ortografía y puntuación; mejora claridad y fluidez.",
-    toneInstructions(toneId),
-    "Devuelve ÚNICAMENTE el texto final en plano: sin Markdown, sin HTML, sin comillas envolventes, sin prefijos tipo 'Texto:'.",
-  ].join(" ");
+  const sharedOutputRules =
+    "Return ONLY the final plain text: no Markdown, no HTML, no wrapping quotes, no labels like 'Texto:' or 'Text:'.";
 
-  const user = `Texto a revisar:\n\n${raw}`;
+  const systemParts =
+    modeId === "expand"
+      ? [
+          "You are a writing assistant.",
+          "Expand and elaborate on the user's text: add helpful detail, examples, or clarification where it fits naturally.",
+          "Preserve the core message and intent; do not invent facts or contradict the original.",
+          toneInstructions(toneId),
+          languageMirrorRule(),
+          sharedOutputRules,
+        ]
+      : [
+          "You are a writing assistant.",
+          "Correct grammar, spelling, and punctuation; improve clarity and flow.",
+          toneInstructions(toneId),
+          languageMirrorRule(),
+          sharedOutputRules,
+        ];
+
+  const system = systemParts.join(" ");
+
+  const user =
+    modeId === "expand"
+      ? `Text to expand (keep the same language in your reply):\n\n${raw}`
+      : `Text to revise:\n\n${raw}`;
+
+  const maxTokens = modeId === "expand" ? 3072 : 2048;
+  const temperature = modeId === "expand" ? 0.45 : 0.3;
 
   try {
     const out = await ai.run(AI_MODEL, {
@@ -156,8 +193,8 @@ async function runBeautify(raw, toneId, ai) {
         { role: "system", content: system },
         { role: "user", content: user },
       ],
-      max_tokens: 2048,
-      temperature: 0.3,
+      max_tokens: maxTokens,
+      temperature,
     });
     const extracted = extractAiText(out);
     if (extracted) {
@@ -169,16 +206,22 @@ async function runBeautify(raw, toneId, ai) {
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return {
-      text: heuristicBeautify(raw),
+      text: modeId === "expand" ? raw.replace(/\r\n/g, "\n").trim() : heuristicBeautify(raw),
       usedAi: false,
-      reason: `IA no disponible (${msg}). Aplicado revisado básico.`,
+      reason:
+        modeId === "expand"
+          ? `IA no disponible (${msg}). Se devolvió el texto sin expandir.`
+          : `IA no disponible (${msg}). Aplicado revisado básico.`,
     };
   }
 
   return {
-    text: heuristicBeautify(raw),
+    text: modeId === "expand" ? raw.replace(/\r\n/g, "\n").trim() : heuristicBeautify(raw),
     usedAi: false,
-    reason: "La IA no devolvió texto usable. Aplicado revisado básico.",
+    reason:
+      modeId === "expand"
+        ? "La IA no devolvió texto usable. Se devolvió el texto sin expandir."
+        : "La IA no devolvió texto usable. Aplicado revisado básico.",
   };
 }
 
@@ -209,7 +252,7 @@ export default {
           );
         }
 
-        /** @type {{ text?: string; tone?: string }} */
+        /** @type {{ text?: string; tone?: string; mode?: string }} */
         let parsed;
         try {
           parsed = JSON.parse(bodyText);
@@ -223,16 +266,18 @@ export default {
         const raw = typeof parsed.text === "string" ? parsed.text : "";
         const tone =
           typeof parsed.tone === "string" && TONE_IDS.has(parsed.tone) ? parsed.tone : "neutral";
+        const mode =
+          typeof parsed.mode === "string" && MODE_IDS.has(parsed.mode) ? parsed.mode : "beautify";
 
         let result;
         try {
-          result = await runBeautify(raw, tone, env.AI);
+          result = await runTextTransform(raw, tone, mode, env.AI);
         } catch (e) {
           const msg = e instanceof Error ? e.message : String(e);
           result = { text: "", usedAi: false, reason: msg };
         }
 
-        return new Response(JSON.stringify({ ...result, tone }), {
+        return new Response(JSON.stringify({ ...result, tone, mode }), {
           status: 200,
           headers: { "Content-Type": "application/json; charset=utf-8", ...SECURITY_HEADERS },
         });
