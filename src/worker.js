@@ -1,12 +1,16 @@
 /**
  * magicText Worker: API + static assets + security headers.
- * Workers AI: @cf/meta/llama-3.1-8b-instruct (chat; plain-text output).
+ *
+ * Text transforms use Gemini when AI Gateway env is set (see runTextTransform); otherwise Workers AI
+ * (@cf/meta/llama-3.1-8b-instruct). Gateway: compat/chat/completions with model google/gemini-3-flash.
  */
 
 const MAX_BODY_BYTES = 48 * 1024;
 const MAX_TEXT_CHARS = 10000;
 /** @type {const} */
-const AI_MODEL = "@cf/meta/llama-3.1-8b-instruct";
+const WORKERS_AI_MODEL = "@cf/meta/llama-3.1-8b-instruct";
+/** Unified model id for AI Gateway compat/chat/completions (Google). */
+const GEMINI_GATEWAY_MODEL = "google/gemini-3-flash";
 
 const TONE_IDS = new Set([
   "neutral",
@@ -123,9 +127,100 @@ function extractAiText(out) {
     if (Array.isArray(o.choices) && o.choices[0] && typeof o.choices[0] === "object") {
       const c = /** @type {Record<string, unknown>} */ (o.choices[0]);
       if (typeof c.text === "string") return c.text.trim() || null;
+      const msg = c.message;
+      if (msg && typeof msg === "object") {
+        const m = /** @type {Record<string, unknown>} */ (msg);
+        if (typeof m.content === "string") return m.content.trim() || null;
+      }
     }
   }
   return null;
+}
+
+/**
+ * @param {Record<string, unknown>} env
+ * @returns {boolean}
+ */
+function isAiGatewayConfigured(env) {
+  const account =
+    (typeof env.CF_ACCOUNT_ID === "string" && env.CF_ACCOUNT_ID.trim()) ||
+    (typeof env.CLOUDFLARE_ACCOUNT_ID === "string" && env.CLOUDFLARE_ACCOUNT_ID.trim()) ||
+    "";
+  const gateway = typeof env.AI_GATEWAY_ID === "string" ? env.AI_GATEWAY_ID.trim() : "";
+  const aig =
+    (typeof env.CF_AIG_TOKEN === "string" && env.CF_AIG_TOKEN.trim()) ||
+    (typeof env.AI_GATEWAY_TOKEN === "string" && env.AI_GATEWAY_TOKEN.trim()) ||
+    "";
+  return Boolean(account && gateway && aig);
+}
+
+/**
+ * @param {Record<string, unknown>} env
+ * @returns {{ accountId: string; gatewayId: string; aigToken: string }}
+ */
+function aiGatewayCredentials(env) {
+  const accountId =
+    (typeof env.CF_ACCOUNT_ID === "string" && env.CF_ACCOUNT_ID.trim()) ||
+    (typeof env.CLOUDFLARE_ACCOUNT_ID === "string" && env.CLOUDFLARE_ACCOUNT_ID.trim()) ||
+    "";
+  const gatewayId = typeof env.AI_GATEWAY_ID === "string" ? env.AI_GATEWAY_ID.trim() : "";
+  const aigToken =
+    (typeof env.CF_AIG_TOKEN === "string" && env.CF_AIG_TOKEN.trim()) ||
+    (typeof env.AI_GATEWAY_TOKEN === "string" && env.AI_GATEWAY_TOKEN.trim()) ||
+    "";
+  return { accountId, gatewayId, aigToken };
+}
+
+/**
+ * @param {Record<string, unknown>} env
+ * @param {Array<{ role: string; content: string }>} messages
+ * @param {number} maxTokens
+ * @param {number} temperature
+ * @returns {Promise<unknown>}
+ */
+async function chatCompletionsViaAiGateway(env, messages, maxTokens, temperature) {
+  const { accountId, gatewayId, aigToken } = aiGatewayCredentials(env);
+  const url = `https://gateway.ai.cloudflare.com/v1/${encodeURIComponent(accountId)}/${encodeURIComponent(gatewayId)}/compat/chat/completions`;
+
+  const headers = /** @type {Record<string, string>} */ ({
+    "cf-aig-authorization": `Bearer ${aigToken}`,
+    "Content-Type": "application/json",
+  });
+  const googleKey =
+    typeof env.GOOGLE_AI_STUDIO_API_KEY === "string" ? env.GOOGLE_AI_STUDIO_API_KEY.trim() : "";
+  if (googleKey) {
+    headers.Authorization = `Bearer ${googleKey}`;
+  }
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      model: GEMINI_GATEWAY_MODEL,
+      messages,
+      max_tokens: maxTokens,
+      temperature,
+    }),
+  });
+
+  const text = await res.text();
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`AI Gateway: HTTP ${res.status}, body no es JSON`);
+  }
+  if (!res.ok) {
+    const errObj = /** @type {Record<string, unknown>} */ (parsed);
+    const msg =
+      typeof errObj.error === "object" && errObj.error !== null
+        ? JSON.stringify(errObj.error)
+        : typeof errObj.message === "string"
+          ? errObj.message
+          : text.slice(0, 500);
+    throw new Error(`AI Gateway: HTTP ${res.status} — ${msg}`);
+  }
+  return parsed;
 }
 
 /**
@@ -145,10 +240,10 @@ function stripFenceAndLabels(s) {
  * @param {string} raw
  * @param {string} toneId
  * @param {"beautify" | "expand"} modeId
- * @param {import("@cloudflare/workers-types").Ai} ai
+ * @param {{ ASSETS: Fetcher; AI?: import("@cloudflare/workers-types").Ai } & Record<string, unknown>} env
  * @returns {Promise<{ text: string; usedAi: boolean; reason?: string }>}
  */
-async function runTextTransform(raw, toneId, modeId, ai) {
+async function runTextTransform(raw, toneId, modeId, env) {
   if (!raw.trim()) {
     return { text: "", usedAi: false, reason: "El texto está vacío." };
   }
@@ -187,15 +282,27 @@ async function runTextTransform(raw, toneId, modeId, ai) {
   const maxTokens = modeId === "expand" ? 3072 : 2048;
   const temperature = modeId === "expand" ? 0.45 : 0.3;
 
+  const messages = [
+    { role: "system", content: system },
+    { role: "user", content: user },
+  ];
+
   try {
-    const out = await ai.run(AI_MODEL, {
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-      max_tokens: maxTokens,
-      temperature,
-    });
+    let out;
+    if (isAiGatewayConfigured(env)) {
+      out = await chatCompletionsViaAiGateway(env, messages, maxTokens, temperature);
+    } else {
+      if (!env.AI) {
+        throw new Error(
+          "Sin AI Gateway (CF_ACCOUNT_ID o CLOUDFLARE_ACCOUNT_ID, AI_GATEWAY_ID, CF_AIG_TOKEN o AI_GATEWAY_TOKEN) ni binding AI.",
+        );
+      }
+      out = await env.AI.run(WORKERS_AI_MODEL, {
+        messages,
+        max_tokens: maxTokens,
+        temperature,
+      });
+    }
     const extracted = extractAiText(out);
     if (extracted) {
       const cleaned = stripFenceAndLabels(extracted);
@@ -228,7 +335,7 @@ async function runTextTransform(raw, toneId, modeId, ai) {
 export default {
   /**
    * @param {Request} request
-   * @param {{ ASSETS: Fetcher; AI: import("@cloudflare/workers-types").Ai }} env
+   * @param {{ ASSETS: Fetcher; AI?: import("@cloudflare/workers-types").Ai } & Record<string, unknown>} env
    */
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -271,7 +378,7 @@ export default {
 
         let result;
         try {
-          result = await runTextTransform(raw, tone, mode, env.AI);
+          result = await runTextTransform(raw, tone, mode, env);
         } catch (e) {
           const msg = e instanceof Error ? e.message : String(e);
           result = { text: "", usedAi: false, reason: msg };
